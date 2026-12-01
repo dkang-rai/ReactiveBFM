@@ -18,7 +18,9 @@ class FrozenTextEncoderMixin:
 
     def train(self, mode=True):
         super().train(mode)
-        self.clip_model.eval()
+        # planners conditioned on something other than text have no text encoder
+        if hasattr(self, "clip_model"):
+            self.clip_model.eval()
         return self
 
     def parameters_wo_clip(self):

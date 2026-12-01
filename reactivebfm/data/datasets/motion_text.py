@@ -251,6 +251,10 @@ class PlannerMotionDataset(data.Dataset):
         if self.opt.disable_offset_aug and not self.opt.deterministic:
             idx = random.randint(0, min(self.opt.unit_length, max(0, len(motion) - m_length)))
 
+        # per-frame velocity commands (planners with cond_mode "command"), windowed like the motion
+        command = data_item.get("command") if isinstance(data_item, dict) else None
+        if command is not None:
+            command = np.asarray(command[idx:idx + m_length], dtype=np.float32)
         motion = motion[idx:idx + m_length]
         motion = normalize_motion(
             motion,
@@ -273,6 +277,13 @@ class PlannerMotionDataset(data.Dataset):
             "text": caption,
             "tokens": tokens_str,
         }
+        if command is not None:
+            if m_length < self.max_motion_length:
+                command = np.concatenate(
+                    [command, np.zeros((self.max_motion_length - m_length, command.shape[1]), dtype=np.float32)],
+                    axis=0,
+                )
+            sample["command"] = command
         if self.opt.return_keys:
             returned_key = (
                 f"{self.opt.key_namespace}:{key}"

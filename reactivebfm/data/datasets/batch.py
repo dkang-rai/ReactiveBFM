@@ -76,6 +76,10 @@ def _base_collate(batch, with_smooth=False):
     if "prefix" in notnone_batches[0]:
         cond["y"].update({"prefix": collate_tensors([b["prefix"] for b in notnone_batches])})
 
+    # velocity commands of the predicted frames, [B, pred_len, command_dim]
+    if notnone_batches[0].get("command") is not None:
+        cond["y"].update({"command": collate_tensors([b["command"] for b in notnone_batches])})
+
     if notnone_batches[0].get("key") is not None:
         cond["y"].update({"db_key": [b["key"] for b in notnone_batches]})
 
@@ -100,6 +104,7 @@ def _prefix_adapt_batch(batch, pred_len, smooth=False):
         {
             "inp": torch.tensor(b["motion"].T).float().unsqueeze(1)[..., -pred_len:],
             "prefix": torch.tensor(b["motion"].T).float().unsqueeze(1)[..., :-pred_len],
+            "command": torch.tensor(b["command"][-pred_len:]).float() if "command" in b else None,
             "text": b["text"],
             "tokens": b["tokens"],
             "lengths": pred_len,
@@ -126,6 +131,7 @@ def cross_prefix_collate_smooth(batch, pred_len, cross_prob=0.0):
         clips.append(
             {
                 "motion_full": torch.tensor(b["motion"].T).float().unsqueeze(1),
+                "command_full": torch.tensor(b["command"]).float() if "command" in b else None,
                 "text": b["text"],
                 "tokens": b["tokens"],
                 "key": b.get("key"),
@@ -143,14 +149,18 @@ def cross_prefix_collate_smooth(batch, pred_len, cross_prob=0.0):
                 j = _rng.randint(0, n - 1)
             prefix = clips[j]["motion_full"][..., -context_len:]
             inp = clips[i]["motion_full"][..., :pred_len]
+            command_slice = slice(0, pred_len)
         else:
             prefix = clips[i]["motion_full"][..., :context_len]
             inp = clips[i]["motion_full"][..., context_len:]
+            command_slice = slice(context_len, context_len + pred_len)
+        command_full = clips[i]["command_full"]
 
         items.append(
             {
                 "prefix": prefix,
                 "inp": inp,
+                "command": command_full[command_slice] if command_full is not None else None,
                 "text": clips[i]["text"],
                 "tokens": clips[i]["tokens"],
                 "lengths": pred_len,
@@ -166,6 +176,7 @@ def self_rollout_collate(batch):
     adapted_batch = [
         {
             "inp": torch.tensor(b["motion"].T).float().unsqueeze(1),
+            "command_full": torch.tensor(b["command"]).float() if "command" in b else None,
             "text": b["text"],
             "tokens": b["tokens"],
             "lengths": b["length"],
@@ -185,6 +196,9 @@ def self_rollout_collate(batch):
         cond["y"]["text"] = [b["text"] for b in notnone_batches]
     if notnone_batches[0]["tokens"] is not None:
         cond["y"]["tokens"] = [b["tokens"] for b in notnone_batches]
+    # velocity commands of the whole window, [B, T, command_dim]; the training loop slices them per primitive
+    if notnone_batches[0]["command_full"] is not None:
+        cond["y"]["command_full"] = collate_tensors([b["command_full"] for b in notnone_batches])
     if notnone_batches[0].get("key") is not None:
         cond["y"]["db_key"] = [b["key"] for b in notnone_batches]
     if notnone_batches[0].get("sample_index") is not None:

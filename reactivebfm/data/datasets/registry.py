@@ -46,6 +46,8 @@ class DatasetRegistry:
     BONES_SEED = "bones_seed_g1_36dim"
     BONES_SEED_V2 = "bones_seed_v2_g1_36dim"
     BONES_SEED_V3 = "bones_seed_v3_g1_36dim"
+    # HuMBLE walk dataset with per-frame velocity commands (convert_humble_to_rbfm.py)
+    HUMBLE_WALK = "humble_walk_g1_36dim"
     COMPOSITE_SEPARATOR = ","
 
     @classmethod
@@ -67,6 +69,7 @@ class DatasetRegistry:
             cls.BONES_SEED,
             cls.BONES_SEED_V2,
             cls.BONES_SEED_V3,
+            cls.HUMBLE_WALK,
         ]
 
     @classmethod

@@ -274,7 +274,7 @@ class ScheduledForcingLoop:
     # ─── build per-primitive condition dict ──────────────────────────
     def _build_primitive_cond(self, prefix, text_list, token_list, bs,
                               pred_mask=None, pred_lengths=None,
-                              text_embed=None):
+                              text_embed=None, command=None):
         """Construct the model_kwargs dict for a single primitive."""
         if pred_mask is None:
             pred_mask = torch.ones(bs, 1, 1, self.pred_len, dtype=torch.bool, device=self.device)
@@ -293,6 +293,8 @@ class ScheduledForcingLoop:
             prim_cond['y']['text'] = text_list
         if token_list is not None:
             prim_cond['y']['tokens'] = token_list
+        if command is not None:
+            prim_cond['y']['command'] = command
         return prim_cond
 
     def _encode_text_cache(self, text_list):
@@ -430,6 +432,7 @@ class ScheduledForcingLoop:
                 bs = motion_full.shape[0]
                 text_list = cond['y'].get('text', None)
                 token_list = cond['y'].get('tokens', None)
+                command_full = cond['y'].get('command_full', None)
                 motion_lengths = cond['y']['lengths']
                 text_cache = self._encode_text_cache(text_list)
 
@@ -493,6 +496,18 @@ class ScheduledForcingLoop:
 
                     gt_prefix = torch.cat(gt_prefix_parts, dim=0)
                     gt_pred = torch.cat(gt_pred_parts, dim=0)
+                    # velocity commands of the predicted frames, from the same source and frames as gt_pred
+                    cur_command = None
+                    if command_full is not None:
+                        cur_command = torch.cat(
+                            [
+                                command_full[src:src + 1,
+                                             s + self.context_len:
+                                             s + self.context_len + self.pred_len]
+                                for src, s in zip(source_indices, primitive_starts)
+                            ],
+                            dim=0,
+                        )
                     pred_mask, pred_lengths = self._build_primitive_mask(
                         motion_lengths, source_indices, primitive_starts)
                     cur_text_embed = self._select_text_cache(text_cache, source_indices)
@@ -527,7 +542,7 @@ class ScheduledForcingLoop:
                     prim_cond = self._build_primitive_cond(
                         cur_prefix, cur_text, cur_tokens, bs,
                         pred_mask=pred_mask, pred_lengths=pred_lengths,
-                        text_embed=cur_text_embed)
+                        text_embed=cur_text_embed, command=cur_command)
                     smooth_extras = self._compute_smooth_targets(
                         gt_pred, prim_cond['y']['mask'])
                     prim_cond['y'].update(smooth_extras)

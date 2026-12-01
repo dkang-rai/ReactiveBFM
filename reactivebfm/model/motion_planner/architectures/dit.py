@@ -375,7 +375,12 @@ class DiTMotionPlanner(FrozenTextEncoderMixin, nn.Module):
         self.ablation = ablation
         self.activation = activation
         self.input_feats = self.njoints * self.nfeats
-        self.cond_mode = "text"
+        # "text": cross-attend to frozen text-encoder tokens (the original recipe).
+        # "command": cross-attend to per-frame velocity commands of the predicted frames instead.
+        self.cond_mode = kargs.get("cond_mode", "text")
+        if self.cond_mode not in ("text", "command"):
+            raise ValueError(f"cond_mode must be 'text' or 'command', got {self.cond_mode!r}.")
+        self.command_dim = int(kargs.get("command_dim", 3))
         self.cond_mask_prob = kargs.get("cond_mask_prob", 0.0)
         self.mask_frames = kargs.get("mask_frames", False)
         self.arch = arch
@@ -383,7 +388,8 @@ class DiTMotionPlanner(FrozenTextEncoderMixin, nn.Module):
         self.dit_role_embedding = bool(kargs.get("dit_role_embedding", False))
         self.dit_rtc_time_cache = bool(kargs.get("dit_rtc_time_cache", False))
         self.dit_rope = bool(kargs.get("dit_rope", False))
-        self.dit_text_kv_cache = bool(kargs.get("dit_text_kv_cache", False))
+        # the key/value cache holds projected text tokens; command tokens change with every call
+        self.dit_text_kv_cache = bool(kargs.get("dit_text_kv_cache", False)) and self.cond_mode == "text"
 
         self.context_len = kargs.get("context_len", 0)
         self.pred_len = kargs.get("pred_len", 0)
@@ -426,10 +432,20 @@ class DiTMotionPlanner(FrozenTextEncoderMixin, nn.Module):
         )
         self.final_layer = DiTFinalLayer(self.latent_dim)
 
-        self.init_text_encoder(
-            kargs.get("text_encoder", "bert"),
-            projection_dim=self.latent_dim,
-        )
+        if self.cond_mode == "text":
+            self.init_text_encoder(
+                kargs.get("text_encoder", "bert"),
+                projection_dim=self.latent_dim,
+            )
+        else:
+            # one token per predicted frame: its command, embedded, plus a learned per-frame position
+            self.embed_command = nn.Sequential(
+                nn.Linear(self.command_dim, self.latent_dim),
+                nn.SiLU(),
+                nn.Linear(self.latent_dim, self.latent_dim),
+            )
+            self.command_pos_embedding = nn.Parameter(torch.zeros(self.pred_len, self.latent_dim))
+            nn.init.normal_(self.command_pos_embedding, std=0.02)
         self.output_process = OutputProcess(
             self.data_rep,
             self.input_feats,
@@ -585,7 +601,30 @@ class DiTMotionPlanner(FrozenTextEncoderMixin, nn.Module):
         embedding = embedding.squeeze(0)
         return embedding, None
 
+    def _command_condition(self, y, batch_size):
+        """Command tokens of the predicted frames, ``y["command"]`` of shape [B, pred_len, command_dim].
+
+        Condition dropout (``cond_mask_prob``) and ``y["command_uncond"]`` zero the embedded tokens, so the
+        unconditional model is distinct from a zero (standing) command.
+        """
+        command = y["command"]
+        if command.shape[0] == 1 and batch_size > 1:
+            command = command.expand(batch_size, -1, -1)
+        if command.shape != (batch_size, self.pred_len, self.command_dim):
+            raise ValueError(
+                f"Expected command shape {(batch_size, self.pred_len, self.command_dim)}, got {tuple(command.shape)}."
+            )
+        weight = self.embed_command[0].weight
+        tokens = self.embed_command(command.to(device=weight.device, dtype=weight.dtype))
+        tokens = tokens + self.command_pos_embedding[None].to(dtype=tokens.dtype)
+        force_mask = bool(y.get("command_uncond", False))
+        tokens = self.mask_cond(tokens.transpose(0, 1), force_mask=force_mask).transpose(0, 1)
+        padding_mask = torch.zeros(batch_size, self.pred_len, dtype=torch.bool, device=tokens.device)
+        return tokens, padding_mask
+
     def _text_condition(self, y, batch_size):
+        if self.cond_mode == "command":
+            return self._command_condition(y, batch_size)
         encoded = (
             y["text_embed"] if "text_embed" in y else self.encode_text(y["text"])
         )

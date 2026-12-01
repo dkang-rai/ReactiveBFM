@@ -100,6 +100,15 @@ def add_model_options(parser):
         default=True,
         help="Cache projected text keys and values during inference rollout.",
     )
+    group.add_argument(
+        "--cond_mode",
+        default="text",
+        choices=["text", "command"],
+        help="Planner condition: text prompts, or per-frame velocity commands of the predicted frames (the"
+             " dataset's 'command' arrays, e.g. converted with convert_humble_to_rbfm.py).",
+    )
+    group.add_argument("--command_dim", default=3, type=int,
+                       help="Size of a velocity command (longitudinal, lateral, turn rate) with --cond_mode command.")
     group.add_argument("--cond_mask_prob", default=0.1, type=float,
                        help="The probability of masking the condition during training."
                             " For classifier-free guidance learning.")
