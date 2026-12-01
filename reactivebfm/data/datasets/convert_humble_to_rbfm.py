@@ -4,7 +4,9 @@ Each HuMBLE clip (``robot_data/trajectory_data`` of a ``.h5`` file) holds the re
 the annotated velocity command of the performer (``cmd_lin_vel_xy`` in the heading frame, ``cmd_ang_vel_z``). The
 clips are resampled to ``--fps`` and written in the 36-dim G1 format of ``reactivebfm/data/README.md``:
 
-- ``motion`` (T, 36): root position (world, Z-up), root quaternion (xyzw), 29 joint positions in actuator order.
+- ``motion`` (T, 36): root position (world, Z-up), root quaternion (xyzw), 29 joint positions in actuator order; or,
+  with ``--root_representation velocity``, the root as heading-frame velocities, height, yaw rate and gravity
+  direction (see root_representation.py). The representation is recorded in ``split_summary.json``.
 - ``command`` (T, 3): longitudinal and lateral velocity (heading frame) and turn rate, for ``--cond_mode command``.
 - ``text``: one placeholder caption, since the loaders keep only captioned clips.
 
@@ -30,6 +32,8 @@ from pathlib import Path
 
 import h5py
 import numpy as np
+
+from reactivebfm.data.datasets.root_representation import REPRESENTATIONS, position_to_velocity
 
 # The 29-DoF actuator order of the 36-dim format (reactivebfm/data/README.md).
 G1_JOINT_ORDER = [
@@ -123,6 +127,12 @@ def main() -> None:
     parser.add_argument("--output_dir", required=True, help="Dataset folder to write.")
     parser.add_argument("--fps", type=float, default=50.0, help="Frame rate of the converted clips.")
     parser.add_argument("--root_body", default="base", help="Body whose pose is the root of the 36-dim format.")
+    parser.add_argument(
+        "--root_representation",
+        choices=REPRESENTATIONS,
+        default="position",
+        help="Root as world position and orientation, or as heading-frame velocities (root_representation.py).",
+    )
     parser.add_argument("--caption", default="walk", help="Placeholder caption of every clip.")
     parser.add_argument(
         "--segment_s", type=float, default=8.0, help="Approximate segment length in seconds; 0 keeps whole clips."
@@ -142,6 +152,9 @@ def main() -> None:
     segment_frames = round(args.segment_s * args.fps)
     for path in paths:
         motion, command = convert_clip(path, args.fps, args.root_body)
+        if args.root_representation == "velocity":
+            # from the whole clip, before segmenting, so every frame has its preceding frame
+            motion = position_to_velocity(motion, args.fps)
         bounds = segment_bounds(len(motion), segment_frames)
         for index, (start, stop) in enumerate(bounds):
             name = path.stem if len(bounds) == 1 else f"{path.stem}{SEGMENT_SEPARATOR}{index:03d}"
@@ -172,6 +185,7 @@ def main() -> None:
         "source": str(Path(args.input_dir).expanduser()),
         "fps": args.fps,
         "root_body": args.root_body,
+        "root_representation": args.root_representation,
         "segment_s": args.segment_s,
         "joint_order": G1_JOINT_ORDER,
         "command": ["lin_vel_x (heading frame)", "lin_vel_y (heading frame)", "ang_vel_z"],

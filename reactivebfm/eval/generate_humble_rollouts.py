@@ -25,6 +25,7 @@ Example:
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 from pathlib import Path
@@ -34,6 +35,7 @@ import numpy as np
 import torch
 
 from reactivebfm.data.datasets.convert_humble_to_rbfm import G1_JOINT_ORDER, convert_clip
+from reactivebfm.data.datasets.root_representation import heading, position_to_velocity, velocity_to_position
 from reactivebfm.eval.urdf_kinematics import URDFKinematics
 from reactivebfm.model.motion_planner.inference import MOTION_DIM, _load_args, _load_stats
 from reactivebfm.model.motion_planner.factory import create_model_and_diffusion_smooth
@@ -64,6 +66,13 @@ class CommandPlanner:
             raise ValueError(f"{checkpoint} was not trained with --cond_mode command.")
         self.mean, self.std = _load_stats(self.args.dataset, data_dir or self.args.data_dir, None, None)
         self.relative_root_xy = bool(getattr(self.args, "relative_root_xy", False))
+        # root representation of the training data (convert_humble_to_rbfm.py records it)
+        summary = Path(data_dir or self.args.data_dir).expanduser() / "split_summary.json"
+        self.representation = (
+            json.loads(summary.read_text()).get("root_representation", "position") if summary.is_file() else "position"
+        )
+        if self.representation == "velocity" and self.relative_root_xy:
+            raise ValueError("relative_root_xy applies to root positions; the dataset stores root velocities.")
         self.context_len, self.pred_len = int(self.args.context_len), int(self.args.pred_len)
         self.device = torch.device(device)
         model, self.process = create_model_and_diffusion_smooth(self.args, data=None)
@@ -212,9 +221,18 @@ def main() -> None:
     joint_labels = [f"{name}_joint" for name in G1_JOINT_ORDER]
     paths = {path.name: path for path in sorted(Path(args.clips_dir).expanduser().rglob("*.h5"))}
     if args.clips:
-        paths = {name: paths[name if name.endswith(".h5") else f"{name}.h5"] for name in args.clips}
+        names = [name if name.endswith(".h5") else f"{name}.h5" for name in args.clips]
+        paths = {name: paths[name] for name in names}
 
     episodes = []  # (prefix, commands, num_frames, meta)
+    starts = []  # world position (xy) and heading of each motion's first frame, to integrate root velocities
+
+    def planner_prefix(world_motion: np.ndarray) -> np.ndarray:
+        """The first context frames of a motion in the planner's root representation."""
+        if planner is not None and planner.representation == "velocity":
+            return position_to_velocity(world_motion, fps)[:context_len]
+        return world_motion[:context_len]
+
     if args.protocol == "in_distribution":
         for name, path in paths.items():
             motion, command = convert_clip(path, fps, "base")
@@ -224,11 +242,13 @@ def main() -> None:
             num_frames = min(len(motion), math.ceil(round((time[-1] - time[0]) / STEP_DT, 6)))
             meta = {"clip": name}
             # with --ground_truth, the whole clip is the "prefix"
-            episodes.append((motion if planner is None else motion[:context_len], command, num_frames, meta))
+            episodes.append((motion if planner is None else planner_prefix(motion), command, num_frames, meta))
+            starts.append((motion[0, :2], heading(motion[:1])[0]))
     else:
         standing = args.standing_clip or next(iter(paths))
         motion, _ = convert_clip(paths[standing if standing.endswith(".h5") else f"{standing}.h5"], fps, "base")
-        prefix = np.repeat(motion[:1], context_len, axis=0)
+        start = (motion[0, :2], heading(motion[:1])[0])
+        prefix = planner_prefix(np.repeat(motion[:1], max(context_len, 2), axis=0))
         step_index = round(args.stand_s / STEP_DT)
         settle_steps = round(args.settle_s / STEP_DT)
         num_frames = step_index + settle_steps + round(args.steady_s / STEP_DT)
@@ -237,6 +257,7 @@ def main() -> None:
             command[step_index:] = grid_command
             meta = {"command": grid_command, "step_index": np.array([step_index]), "settle_steps": np.array([settle_steps])}
             episodes.append((prefix, command, num_frames, meta))
+            starts.append(start)
 
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     errors = []
@@ -255,6 +276,8 @@ def main() -> None:
             else:
                 motions = planner.rollout(np.stack([p for p, _, _, _ in batch]), commands, longest)
             for offset, ((_, command, num_frames, meta), motion) in enumerate(zip(batch, motions)):
+                if planner is not None and planner.representation == "velocity":
+                    motion = velocity_to_position(motion, fps, *starts[start + offset])
                 motion, command = motion[:num_frames], command[:num_frames]
                 source = "ground_truth" if planner is None else os.path.abspath(args.checkpoint)
                 policy_type = "ground_truth" if planner is None else "planner"
