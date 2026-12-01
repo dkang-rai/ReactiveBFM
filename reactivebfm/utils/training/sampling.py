@@ -14,6 +14,8 @@ class TextConditionCFGSampleModel(nn.Module):
         conditioned = self.model(x, timesteps, y)
         state_baseline = dict(y)
         state_baseline["text_uncond"] = True
+        # planners conditioned on velocity commands (cond_mode "command")
+        state_baseline["command_uncond"] = True
         without_text = self.model(x, timesteps, state_baseline)
         scale = y["scale"].view(-1, 1, 1, 1)
         return without_text + scale * (conditioned - without_text)
