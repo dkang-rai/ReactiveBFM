@@ -385,7 +385,9 @@ class TeacherForcingLoop:
         
         # Save the last checkpoint if it wasn't already saved.
         # if (self.total_step() - 1) % self.save_interval != 0:
-        if self.total_step() % self.save_interval > self.save_interval / 2:
+        # The in-loop check runs before the step counter increments, so the final step is never saved there;
+        # always save it (the original condition skipped it whenever num_steps was a multiple of save_interval).
+        if self.total_step() > 0:
             dist_util.barrier()
             if is_main_process:
                 self.save()
